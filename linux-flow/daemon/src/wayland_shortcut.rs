@@ -1,5 +1,5 @@
-use crate::{error::DaemonError, vk_util, wayland_clipboard::State};
-use std::{fs::File, os::fd::AsFd, thread, time::Duration};
+use crate::{error::DaemonError, keys, vk_util, wayland_clipboard::State};
+use std::os::fd::AsFd;
 use wayland_client::{delegate_noop, protocol::wl_seat, Connection, QueueHandle};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1 as manager, zwp_virtual_keyboard_v1 as keyboard,
@@ -25,13 +25,15 @@ const KEYMAP: &str = concat!(
     "\0"
 );
 
+// Core XKB modifier indices in KEYMAP (Shift = 0, Control = 2).
+const SHIFT: u32 = 1;
+const CONTROL: u32 = 1 << 2;
+
 /// One temporary keyboard for the shortcut, never for the dictated text.
 /// Its Latin V is independent of the user's active Arabic/English layout.
 pub(super) struct PasteKeyboard {
     conn: Connection,
     keyboard: keyboard::ZwpVirtualKeyboardV1,
-    _keymap: File,
-    finished: bool,
 }
 
 impl PasteKeyboard {
@@ -44,45 +46,40 @@ impl PasteKeyboard {
         let keymap = vk_util::keymap_fd(KEYMAP)?;
         let keyboard = manager.create_virtual_keyboard(seat, qh, ());
         keyboard.keymap(1, keymap.as_fd(), KEYMAP.len() as u32);
-        keyboard.modifiers(0, 0, 0, 0);
         Ok(Self {
             conn: conn.clone(),
             keyboard,
-            _keymap: keymap,
-            finished: false,
         })
     }
 
-    pub fn press(mut self, shift: bool) -> Result<(), DaemonError> {
-        // The clipboard setup roundtrip has installed the keymap in the
-        // compositor; allow the focused client's own keymap handler to settle.
-        thread::sleep(Duration::from_millis(60));
-        let modifiers = 4 | u32::from(shift); // XKB Control and optional Shift.
-        self.keyboard.modifiers(modifiers, 0, 0, 0);
-        self.keyboard.key(vk_util::now_ms(), 47, 1);
-        self.conn
-            .flush()
-            .map_err(|e| DaemonError::InjectionFailed(format!("paste key: {e}")))?;
-        thread::sleep(Duration::from_millis(20));
-        self.release()
-    }
-
-    fn release(&mut self) -> Result<(), DaemonError> {
-        self.keyboard.key(vk_util::now_ms(), 47, 0);
-        self.keyboard.modifiers(0, 0, 0, 0);
-        self.keyboard.destroy();
-        self.finished = true;
-        self.conn
-            .flush()
-            .map_err(|e| DaemonError::InjectionFailed(format!("paste key release: {e}")))
-    }
-}
-
-impl Drop for PasteKeyboard {
-    fn drop(&mut self) {
-        if !self.finished {
-            let _ = self.release();
+    pub fn press(self, shift: bool) -> Result<(), DaemonError> {
+        // COSMIC activates this keyboard's keymap on its first *key* event.
+        // A mask sent before that can be reset by the switch, leaving a bare V.
+        self.modifier(keys::KEY_LEFTCTRL, true, CONTROL);
+        if shift {
+            self.modifier(keys::KEY_LEFTSHIFT, true, CONTROL | SHIFT);
         }
+        self.key(keys::KEY_V, true);
+        self.key(keys::KEY_V, false);
+        if shift {
+            self.modifier(keys::KEY_LEFTSHIFT, false, CONTROL);
+        }
+        self.modifier(keys::KEY_LEFTCTRL, false, 0);
+        self.keyboard.destroy();
+        self.conn
+            .flush()
+            .map_err(|e| DaemonError::InjectionFailed(format!("paste shortcut: {e}")))
+    }
+
+    fn modifier(&self, code: u16, down: bool, depressed: u32) {
+        self.key(code, down);
+        // Some compositors use the explicit mask rather than deriving it from keys.
+        self.keyboard.modifiers(depressed, 0, 0, 0);
+    }
+
+    fn key(&self, code: u16, down: bool) {
+        self.keyboard
+            .key(vk_util::now_ms(), u32::from(code), u32::from(down));
     }
 }
 

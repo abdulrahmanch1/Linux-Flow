@@ -1,4 +1,4 @@
-use crate::wayland_clipboard::State;
+use crate::{terminal::is_terminal, wayland_clipboard::State};
 use cosmic_protocols::toplevel_info::v1::client::{
     zcosmic_toplevel_handle_v1 as handle, zcosmic_toplevel_info_v1 as info,
 };
@@ -51,42 +51,6 @@ impl FocusTracker {
         }
         terminal
     }
-}
-
-fn is_terminal(app_id: &str) -> bool {
-    // Exact desktop IDs, not window titles or substring matching: a browser tab
-    // or editor document named "terminal" must retain its ordinary paste key.
-    let name = app_id.rsplit('.').next().unwrap_or(app_id);
-    [
-        "ptyxis",
-        "cosmic-term",
-        "CosmicTerm",
-        "gnome-terminal",
-        "Terminal",
-        "Console",
-        "kgx",
-        "konsole",
-        "kitty",
-        "Alacritty",
-        "wezterm",
-        "foot",
-        "footclient",
-        "xterm",
-        "UXTerm",
-        "URxvt",
-        "st",
-        "xfce4-terminal",
-        "mate-terminal",
-        "terminator",
-        "terminology",
-        "tilix",
-        "guake",
-        "tilda",
-        "yakuake",
-        "BlackBox",
-    ]
-    .iter()
-    .any(|terminal| name.eq_ignore_ascii_case(terminal))
 }
 
 impl Dispatch<info::ZcosmicToplevelInfoV1, ()> for State {
@@ -145,42 +109,6 @@ impl Dispatch<handle::ZcosmicToplevelHandleV1, ()> for State {
                 });
             }
             _ => {}
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_terminal;
-
-    #[test]
-    fn recognizes_native_and_flatpak_terminal_ids() {
-        for app_id in [
-            "app.devsuite.Ptyxis",
-            "org.gnome.Ptyxis",
-            "com.system76.CosmicTerm",
-            "org.gnome.Terminal",
-            "org.kde.konsole",
-            "Alacritty",
-            "net.kovidgoyal.kitty",
-        ] {
-            assert!(is_terminal(app_id), "{app_id}");
-        }
-    }
-
-    #[test]
-    fn does_not_use_terminal_shortcuts_for_editors_or_similar_names() {
-        for app_id in [
-            "firefox",
-            "org.mozilla.firefox",
-            "signal",
-            "antigravity",
-            "code",
-            "org.example.TerminalNotes",
-            "not-a-terminal",
-            "",
-        ] {
-            assert!(!is_terminal(app_id), "{app_id}");
         }
     }
 }
