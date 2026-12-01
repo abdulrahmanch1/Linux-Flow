@@ -3,11 +3,8 @@ use crate::wayland_vk::VirtualKeyboard;
 use crate::{error::DaemonError, uinput_inner::Inner};
 use linux_flow_shared::display::DisplayServer;
 
-/// Selects how synthesized text reaches the focused window. Clipboard insertion
-/// is opt-in because it replaces the user's selection and may enter its history.
+/// Direct typing backends for users who do not opt into replacing the clipboard.
 pub enum TextInjector {
-    /// Paste a complete UTF-8 selection with one keyboard shortcut.
-    Clipboard(DisplayServer),
     /// Wayland virtual keyboard with a dynamic per-run XKB keymap.
     /// Layout-independent and Unicode-complete.
     Wayland(VirtualKeyboard),
@@ -20,10 +17,6 @@ pub enum TextInjector {
 
 impl TextInjector {
     pub fn new(display: DisplayServer) -> Self {
-        if std::env::var("LINUX_FLOW_INJECTION_METHOD").as_deref() == Ok("clipboard") {
-            eprintln!("linux-flow-helper: text injector = clipboard ({display:?})");
-            return TextInjector::Clipboard(display);
-        }
         match display {
             DisplayServer::Wayland => {
                 match VirtualKeyboard::new() {
@@ -59,8 +52,7 @@ impl TextInjector {
     /// Inserts `text` into the target window.
     ///
     /// The app refocuses a captured X11/XWayland window before calling the helper.
-    /// Direct typing can additionally target `x11_window`; clipboard mode pastes
-    /// into the currently focused field and never falls back to partial typing.
+    /// Direct typing can additionally target `x11_window`.
     pub fn fire(
         &mut self,
         inner: &mut Inner,
@@ -68,7 +60,6 @@ impl TextInjector {
         x11_window: Option<u64>,
     ) -> Result<(), DaemonError> {
         match self {
-            TextInjector::Clipboard(display) => crate::clipboard::paste(inner, text, *display),
             TextInjector::Wayland(vk) => {
                 // For an XWayland target, xdotool reaches it most reliably; otherwise
                 // the virtual keyboard is primary. Each tier is attempted only when the

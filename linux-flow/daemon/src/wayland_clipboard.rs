@@ -76,15 +76,19 @@ fn setup(
         focus: FocusTracker::new(detect_terminal),
     };
     queue.roundtrip(&mut state).map_err(clipboard_error)?;
-    let seat = state.seat.as_ref().ok_or_else(|| clipboard_error("no seat"))?;
-    let keyboard_manager = state.keyboard_manager.as_ref().ok_or_else(|| {
-        clipboard_error("zwp_virtual_keyboard_manager_v1 is unavailable")
-    })?;
-    let keyboard = PasteKeyboard::new(&conn, keyboard_manager, seat, &qh)?;
+    let seat = state
+        .seat
+        .as_ref()
+        .ok_or_else(|| clipboard_error("no seat"))?;
+    let keyboard_manager = state
+        .keyboard_manager
+        .as_ref()
+        .ok_or_else(|| clipboard_error("zwp_virtual_keyboard_manager_v1 is unavailable"))?;
     let manager = state
         .manager
         .as_ref()
         .ok_or_else(|| clipboard_error("ext_data_control_manager_v1 is unavailable"))?;
+    let keyboard = PasteKeyboard::new(&conn, keyboard_manager, seat, &qh)?;
     let source = manager.create_data_source(&qh, ());
     for mime in MIME_TYPES {
         source.offer(mime.into());
@@ -109,7 +113,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global { name, interface, .. } = event {
+        if let wl_registry::Event::Global {
+            name, interface, ..
+        } = event
+        {
             match interface.as_str() {
                 "wl_seat" if state.seat.is_none() => {
                     state.seat = Some(registry.bind(name, 1, qh, ()));
@@ -137,12 +144,9 @@ impl Dispatch<source::ExtDataControlSourceV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            source::Event::Send { mime_type, fd } => {
-                if MIME_TYPES.contains(&mime_type.as_str()) {
-                    // Every request gets the complete text; reads do not consume it.
-                    // Broken pipes are normal when a requesting client cancels.
-                    let _ = File::from(fd).write_all(state.text.as_bytes());
-                }
+            source::Event::Send { mime_type, fd } if MIME_TYPES.contains(&mime_type.as_str()) => {
+                // Each reader gets the complete text. A client may close its pipe early.
+                let _ = File::from(fd).write_all(state.text.as_bytes());
             }
             source::Event::Cancelled => state.cancelled = true,
             _ => {}

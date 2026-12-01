@@ -1,38 +1,45 @@
-use crate::{error::DaemonError, keys, uinput_inner::Inner};
-use linux_flow_shared::display::DisplayServer;
+use crate::{error::DaemonError, server::KeyInjector};
+use linux_flow_shared::display::{detect, DisplayServer};
 use std::{
     io::Write,
     process::{Command, Stdio},
-    thread,
-    time::Duration,
+    sync::Mutex,
 };
 
-/// Keep the selection owner alive for repeated reads (including XWayland).
-/// Never restore the old selection on a timer: a busy client may read it later.
-pub fn paste(inner: &mut Inner, text: &str, display: DisplayServer) -> Result<(), DaemonError> {
-    if text.is_empty() {
-        return Ok(());
-    }
-    let shortcut_override = match std::env::var("LINUX_FLOW_PASTE_SHORTCUT").as_deref() {
-        Ok("ctrl-shift-v") => Some(true),
-        Ok("ctrl-v") => Some(false),
-        Ok("auto") | Err(std::env::VarError::NotPresent) => None,
-        _ => {
-            return Err(DaemonError::InjectionFailed(
-                "LINUX_FLOW_PASTE_SHORTCUT must be auto, ctrl-v or ctrl-shift-v".into(),
-            ));
+#[derive(Default)]
+pub(super) struct ClipboardInjector {
+    serial: Mutex<()>,
+}
+
+impl KeyInjector for ClipboardInjector {
+    fn inject_text(&self, text: &str, _: Option<u64>) -> Result<(), DaemonError> {
+        if text.is_empty() {
+            return Ok(());
         }
-    };
-    match display {
-        DisplayServer::Wayland => crate::wayland_clipboard::paste(text, shortcut_override),
-        DisplayServer::X11 => {
-            copy_x11(text)?;
-            paste_shortcut(inner, shortcut_override.unwrap_or(false))
-        }
-        DisplayServer::Unknown => {
-            return Err(DaemonError::InjectionFailed(
+        let shortcut = match std::env::var("LINUX_FLOW_PASTE_SHORTCUT").as_deref() {
+            Ok("ctrl-shift-v") => Some(true),
+            Ok("ctrl-v") => Some(false),
+            Ok("auto") | Err(std::env::VarError::NotPresent) => None,
+            _ => {
+                return Err(DaemonError::InjectionFailed(
+                    "LINUX_FLOW_PASTE_SHORTCUT must be auto, ctrl-v or ctrl-shift-v".into(),
+                ));
+            }
+        };
+        // Keep setting the selection and sending its shortcut in the same critical section.
+        let _guard = self
+            .serial
+            .lock()
+            .map_err(|_| DaemonError::InjectionFailed("clipboard mutex poisoned".into()))?;
+        match detect() {
+            DisplayServer::Wayland => crate::wayland_clipboard::paste(text, shortcut),
+            DisplayServer::X11 => {
+                copy_x11(text)?;
+                crate::x11_shortcut::send(shortcut)
+            }
+            DisplayServer::Unknown => Err(DaemonError::InjectionFailed(
                 "clipboard requires a Wayland or X11 session".into(),
-            ));
+            )),
         }
     }
 }
@@ -73,27 +80,4 @@ fn copy_x11(text: &str) -> Result<(), DaemonError> {
         )));
     }
     Ok(())
-}
-
-fn paste_shortcut(inner: &mut Inner, shift: bool) -> Result<(), DaemonError> {
-    // Use the actual keyboard layout, not the text backend's remapped keycodes.
-    // Always release every modifier, even if an intermediate write fails.
-    let result = (|| {
-        inner.key_event(keys::KEY_LEFTCTRL, true)?;
-        if shift {
-            inner.key_event(keys::KEY_LEFTSHIFT, true)?;
-        }
-        thread::sleep(Duration::from_millis(20));
-        inner.key_event(keys::KEY_V, true)?;
-        thread::sleep(Duration::from_millis(20));
-        Ok(())
-    })();
-    let release_v = inner.key_event(keys::KEY_V, false);
-    let release_shift = if shift {
-        inner.key_event(keys::KEY_LEFTSHIFT, false)
-    } else {
-        Ok(())
-    };
-    let release_ctrl = inner.key_event(keys::KEY_LEFTCTRL, false);
-    result.and(release_v).and(release_shift).and(release_ctrl)
 }

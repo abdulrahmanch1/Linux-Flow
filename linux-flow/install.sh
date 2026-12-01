@@ -163,6 +163,7 @@ ensure_tools() {
     command -v wl-copy     >/dev/null 2>&1 || pkg_install wl-clipboard
     command -v xclip       >/dev/null 2>&1 || pkg_install xclip
     command -v xdotool     >/dev/null 2>&1 || pkg_install xdotool
+    command -v xprop       >/dev/null 2>&1 || pkg_install_distro "xprop" x11-utils xprop xorg-xprop
     command -v notify-send >/dev/null 2>&1 || pkg_install_distro "notify-send" libnotify-bin libnotify libnotify
     # GNOME Shell needs the AppIndicator extension to display StatusNotifierItem tray icons.
     # Without it the app runs but its icon is invisible.

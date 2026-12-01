@@ -5,6 +5,7 @@ mod keymap;
 mod keys;
 mod scancode;
 mod server;
+mod terminal;
 mod text_injector;
 mod uinput;
 mod uinput_inner;
@@ -13,6 +14,7 @@ mod wayland_clipboard;
 mod wayland_focus;
 mod wayland_shortcut;
 mod wayland_vk;
+mod x11_shortcut;
 
 use std::sync::Arc;
 
@@ -35,13 +37,15 @@ async fn main() -> Result<(), error::DaemonError> {
         let _ = shutdown_tx.send(());
     });
 
-    let injector: Arc<dyn server::KeyInjector> = match uinput::UinputInjector::new() {
-        Ok(inj) => Arc::new(inj),
-        Err(e) => {
-            eprintln!("linux-flow-helper: failed to open /dev/uinput: {e}");
-            return Err(e);
-        }
-    };
+    let injector: Arc<dyn server::KeyInjector> =
+        if std::env::var("LINUX_FLOW_INJECTION_METHOD").as_deref() == Ok("clipboard") {
+            eprintln!("linux-flow-helper: text injector = clipboard");
+            Arc::new(clipboard::ClipboardInjector::default())
+        } else {
+            Arc::new(uinput::UinputInjector::new().inspect_err(|e| {
+                eprintln!("linux-flow-helper: failed to open /dev/uinput: {e}");
+            })?)
+        };
 
     match server::run_server(shutdown_rx, injector).await {
         Err(error::DaemonError::AlreadyRunning) => {
